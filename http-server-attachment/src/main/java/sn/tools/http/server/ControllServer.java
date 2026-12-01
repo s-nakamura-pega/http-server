@@ -57,6 +57,7 @@ public class ControllServer {
     }
 
     public void start() {
+        // TODO: Load application contexts
         try {
             server = createServer();
             server.createContext("/", new HttpHandler() {
