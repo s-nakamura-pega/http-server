@@ -7,6 +7,6 @@ public interface ApplicationContext {
 
     String basePath();
 
-    HttpServerResponse handle(HttpServerRequest request);
+    HttpServerResponse handle(HttpServerRequest request) throws Exception;
 
 }

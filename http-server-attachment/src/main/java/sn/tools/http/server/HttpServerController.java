@@ -27,56 +27,87 @@ import com.sun.net.httpserver.HttpsParameters;
 import com.sun.net.httpserver.HttpsServer;
 
 import sn.tools.http.context.ApplicationContext;
+import sn.tools.http.request.HttpServerMethod;
+import sn.tools.http.request.HttpServerRequest;
+import sn.tools.http.request.HttpServerRequestRecord;
+import sn.tools.http.response.HttpServerResponse;
+import sn.tools.http.response.HttpServerResponseRecord;
 
 import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 
-public class ControllServer {
+public class HttpServerController {
 
     private static final String PROPERTY_KEY_PORT = "server.port";
     private static final String PROPERTY_KEY_HOSTNAME = "server.hostname";
     private static final String PROPERTY_KEY_SSL_ENABLED = "server.ssl.enabled";
     private static final String PROPERTY_KEY_SSL_KEYSTORE = "server.ssl.keystore";
-    private static final String PROPERTY_KEY_SSL_KEYSTORE_PASSWORD = "server.ssl.keystore.password";
+    private static final String PROPERTY_KEY_SSL_KEY_PASSWORD = "server.ssl.key.password";
+    private static final String PROPERTY_KEY_SSL_KEY_ALGORITHM = "server.ssl.key.algorithm";
     private static final String PROPERTY_KEY_SSL_PROTOCOL = "server.ssl.protocol";
     private static final String PROPERTY_KEY_SSL_KEYSTORE_PATH = "server.ssl.keystore.path";
     private static final String PROPERTY_KEY_STOP_WAITING_SECONDS = "server.stop.waiting.seconds";
     private static final String PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION = "server.application.context.definition";
 
     private final Properties properties = new Properties();
+    private final Path propertiesPath;
 
     private HttpServer server;
 
-    public ControllServer(Path propertiesPath) {
+    public HttpServerController(Path propertiesPath) {
+        this.propertiesPath = propertiesPath;
+        loadProperties();
+    }
+
+    public void loadProperties() {
         try (InputStream is = Files.newInputStream(propertiesPath)) {
             properties.load(is);
         } catch (Exception e) {
             throw new RuntimeException("Failed to load properties from " + propertiesPath, e);
-
         }
     }
 
     public void start() {
-        // TODO: Load application contexts
         try {
             server = createServer();
-            server.createContext("/", new HttpHandler() {
+        } catch (UnrecoverableKeyException | KeyManagementException | KeyStoreException | NoSuchAlgorithmException
+                | CertificateException | IOException e) {
+            throw new RuntimeException("Failed to create HTTP server", e);
+        }
+        getApplicationContextList().forEach(context -> {
+            server.createContext(context.basePath(), new HttpHandler() {
                 @Override
                 public void handle(HttpExchange exchange) throws IOException {
-                    String response = "Hello World";
-
-                    exchange.sendResponseHeaders(200, response.length());
-
+                    HttpServerResponse response;
+                    try {
+                        HttpServerRequest request = new HttpServerRequestRecord(
+                                HttpServerMethod.valueOf(exchange.getRequestMethod()),
+                                exchange.getRequestURI(),
+                                exchange.getRequestHeaders(), exchange.getRequestBody().readAllBytes());
+                        response = context.handle(request);
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                        response = new HttpServerResponseRecord(
+                                500,
+                                new Headers(),
+                                "Internal Server Error".getBytes());
+                    }
+                    if (response.body() == null || response.body().length == 0) {
+                        response = new HttpServerResponseRecord(
+                                response.statusCode(),
+                                response.headers(),
+                                "No Content".getBytes());
+                    }
+                    exchange.sendResponseHeaders(response.statusCode(), response.body().length);
                     OutputStream os = exchange.getResponseBody();
-                    os.write(response.getBytes());
+                    os.write(response.body());
                     os.close();
                 }
             });
-            server.start();
-            System.out.println("Server started on port 8080");
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to create server", e);
-        }
+        });
+        server.start();
+        System.out.println("Server started on " + server.getAddress());
     }
 
     public void stop() {
@@ -86,7 +117,7 @@ public class ControllServer {
         }
     }
 
-    private List<ApplicationContext> loadApplicationContexts() {
+    private List<ApplicationContext> getApplicationContextList() {
         String contextsDefinition = properties.getProperty(PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION);
         if (contextsDefinition == null || contextsDefinition.isEmpty()) {
             throw new IllegalArgumentException("Application contexts definition is not specified in properties");
@@ -97,7 +128,8 @@ public class ControllServer {
         }
         List<ApplicationContext> contextList = new ArrayList<>();
         try {
-            Class<?> contextClass = Class.forName(definitionItems[0], true, ControllServer.class.getClassLoader());
+            Class<?> contextClass = Class.forName(definitionItems[0], true,
+                    HttpServerController.class.getClassLoader());
             Method getContextsMethod = contextClass.getMethod(definitionItems[1]);
             Object result = getContextsMethod.invoke(null);
             if (result instanceof List<?> resultList) {
@@ -121,22 +153,19 @@ public class ControllServer {
     private HttpServer createServer()
             throws IOException, KeyStoreException, NoSuchAlgorithmException, CertificateException,
             UnrecoverableKeyException, KeyManagementException {
-        final int port = Integer.parseInt(properties.getProperty(PROPERTY_KEY_PORT, "8080"));
-        final String hostname = properties.getProperty(PROPERTY_KEY_HOSTNAME, "localhost");
-        final InetSocketAddress address = new InetSocketAddress(hostname, port);
-        if (Boolean.parseBoolean(properties.getProperty(PROPERTY_KEY_SSL_ENABLED, "false"))) {
+        final InetSocketAddress address = new InetSocketAddress(getHostname(), getPort());
+        if (isSslEnabled()) {
             // キーストア読み込み
-            char[] password = properties.getProperty(PROPERTY_KEY_SSL_KEYSTORE_PASSWORD, "password").toCharArray();
-            KeyStore ks = KeyStore.getInstance(properties.getProperty(PROPERTY_KEY_SSL_KEYSTORE, "JKS"));
-            try (InputStream is = Files
-                    .newInputStream(Paths.get(properties.getProperty(PROPERTY_KEY_SSL_KEYSTORE_PATH, "/server.jks")))) {
+            char[] password = getSslKeyPassword().toCharArray();
+            KeyStore ks = KeyStore.getInstance(getSslKeystore());
+            try (InputStream is = Files.newInputStream(Paths.get(getSslKeystorePath()))) {
                 ks.load(is, password);
             }
             // KeyManager作成
-            KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            KeyManagerFactory kmf = KeyManagerFactory.getInstance(getSslKeyAlgorithm());
             kmf.init(ks, password);
             // SSLContext作成
-            SSLContext sslContext = SSLContext.getInstance(properties.getProperty(PROPERTY_KEY_SSL_PROTOCOL, "TLS"));
+            SSLContext sslContext = SSLContext.getInstance(getSslProtocol());
             sslContext.init(kmf.getKeyManagers(), null, null);
             // HTTPSサーバー作成
             HttpsServer server = HttpsServer.create(address, 0);
@@ -151,6 +180,54 @@ public class ControllServer {
         } else {
             return HttpServer.create(address, 0);
         }
+    }
+
+    public Properties getProperties() {
+        return properties;
+    }
+
+    public Path getPropertiesPath() {
+        return propertiesPath;
+    }
+
+    public int getPort() {
+        return Integer.parseInt(properties.getProperty(PROPERTY_KEY_PORT, "8080"));
+    }
+
+    public String getHostname() {
+        return properties.getProperty(PROPERTY_KEY_HOSTNAME, "localhost");
+    }
+
+    public boolean isSslEnabled() {
+        return Boolean.parseBoolean(properties.getProperty(PROPERTY_KEY_SSL_ENABLED, "false"));
+    }
+
+    public String getSslKeystore() {
+        return properties.getProperty(PROPERTY_KEY_SSL_KEYSTORE, "JKS");
+    }
+
+    public String getSslKeyPassword() {
+        return properties.getProperty(PROPERTY_KEY_SSL_KEY_PASSWORD, "password");
+    }
+
+    public String getSslKeyAlgorithm() {
+        return properties.getProperty(PROPERTY_KEY_SSL_KEY_ALGORITHM, KeyManagerFactory.getDefaultAlgorithm());
+    }
+
+    public String getSslProtocol() {
+        return properties.getProperty(PROPERTY_KEY_SSL_PROTOCOL, "TLS");
+    }
+
+    public String getSslKeystorePath() {
+        return properties.getProperty(PROPERTY_KEY_SSL_KEYSTORE_PATH, "/server.jks");
+    }
+
+    public int getStopWaitingSeconds() {
+        return Integer.parseInt(properties.getProperty(PROPERTY_KEY_STOP_WAITING_SECONDS, "3"));
+    }
+
+    public String getApplicationContextsDefinition() {
+        return properties.getProperty(PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION);
     }
 
 }
