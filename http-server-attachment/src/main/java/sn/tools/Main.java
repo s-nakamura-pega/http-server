@@ -16,7 +16,7 @@ public class Main {
             }
             propertiesPath = Paths.get(firstArg, argsWithoutFirstArg);
         } else {
-            propertiesPath = Paths.get("http-server-attachment", "configs", "properties", "server.properties");
+            propertiesPath = Paths.get("configs", "properties", "server.properties");
         }
         HttpServerController controller = new HttpServerController(propertiesPath);
         controller.start();

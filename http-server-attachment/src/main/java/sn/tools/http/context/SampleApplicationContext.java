@@ -1,5 +1,6 @@
 package sn.tools.http.context;
 
+import java.io.InputStream;
 import java.net.URL;
 
 import com.sun.net.httpserver.Headers;
@@ -21,10 +22,12 @@ public class SampleApplicationContext implements ApplicationContext {
         if (url == null) {
             return new HttpServerResponseRecord(404, new Headers(), "Not Found".getBytes());
         }
-        byte[] content = url.openStream().readAllBytes();
-        Headers headers = new Headers();
-        headers.add("Content-Type", "text/html; charset=UTF-8");
-        return new HttpServerResponseRecord(200, headers, content);
+        try (InputStream is = url.openStream()) {
+            byte[] content = is.readAllBytes();
+            Headers headers = new Headers();
+            headers.add("Content-Type", "text/html; charset=UTF-8");
+            return new HttpServerResponseRecord(200, headers, content);
+        }
     }
 
 }

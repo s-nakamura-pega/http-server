@@ -1,5 +1,8 @@
 package sn.tools.http.response;
 
+import java.io.IOException;
+import java.io.OutputStream;
+
 import com.sun.net.httpserver.Headers;
 
 public interface HttpServerResponse {
@@ -8,6 +11,8 @@ public interface HttpServerResponse {
 
     Headers headers();
 
-    byte[] body();
+    void writeBody(OutputStream os) throws IOException;
+
+    int bodyLength();
 
 }

@@ -17,6 +17,8 @@ import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -49,11 +51,13 @@ public class HttpServerController {
     private static final String PROPERTY_KEY_SSL_KEYSTORE_PATH = "server.ssl.keystore.path";
     private static final String PROPERTY_KEY_STOP_WAITING_SECONDS = "server.stop.waiting.seconds";
     private static final String PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION = "server.application.context.definition";
+    private static final String PROPERTY_KEY_MAX_READ_BODY_LENGTH = "server.max.read.body.length";
 
     private final Properties properties = new Properties();
     private final Path propertiesPath;
 
     private HttpServer server;
+    private final AtomicBoolean isRunning = new AtomicBoolean(false);
 
     public HttpServerController(Path propertiesPath) {
         this.propertiesPath = propertiesPath;
@@ -71,6 +75,7 @@ public class HttpServerController {
     public void start() {
         try {
             server = createServer();
+            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         } catch (UnrecoverableKeyException | KeyManagementException | KeyStoreException | NoSuchAlgorithmException
                 | CertificateException | IOException e) {
             throw new RuntimeException("Failed to create HTTP server", e);
@@ -84,7 +89,8 @@ public class HttpServerController {
                         HttpServerRequest request = new HttpServerRequestRecord(
                                 HttpServerMethod.valueOf(exchange.getRequestMethod()),
                                 exchange.getRequestURI(),
-                                exchange.getRequestHeaders(), exchange.getRequestBody().readAllBytes());
+                                exchange.getRequestHeaders(), exchange.getRequestBody(),
+                                getMaxReadBodyLength());
                         response = context.handle(request);
                     } catch (Exception e) {
                         e.printStackTrace();
@@ -93,26 +99,29 @@ public class HttpServerController {
                                 new Headers(),
                                 "Internal Server Error".getBytes());
                     }
-                    if (response.body() == null || response.body().length == 0) {
+                    if (response.bodyLength() < 1) {
                         response = new HttpServerResponseRecord(
                                 response.statusCode(),
                                 response.headers(),
                                 "No Content".getBytes());
                     }
-                    exchange.sendResponseHeaders(response.statusCode(), response.body().length);
-                    OutputStream os = exchange.getResponseBody();
-                    os.write(response.body());
-                    os.close();
+                    exchange.sendResponseHeaders(response.statusCode(), response.bodyLength());
+                    exchange.getResponseHeaders().putAll(response.headers());
+                    try (OutputStream os = exchange.getResponseBody();) {
+                        response.writeBody(os);
+                    }
                 }
             });
         });
         server.start();
+        isRunning.set(true);
         System.out.println("Server started on " + server.getAddress());
     }
 
     public void stop() {
         if (server != null) {
             server.stop(Integer.parseInt(properties.getProperty(PROPERTY_KEY_STOP_WAITING_SECONDS, "3")));
+            isRunning.set(false);
             System.out.println("Server stopped");
         }
     }
@@ -207,7 +216,7 @@ public class HttpServerController {
     }
 
     public String getSslKeyPassword() {
-        return properties.getProperty(PROPERTY_KEY_SSL_KEY_PASSWORD, "password");
+        return properties.getProperty(PROPERTY_KEY_SSL_KEY_PASSWORD);
     }
 
     public String getSslKeyAlgorithm() {
@@ -228,6 +237,14 @@ public class HttpServerController {
 
     public String getApplicationContextsDefinition() {
         return properties.getProperty(PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION);
+    }
+
+    public int getMaxReadBodyLength() {
+        return Integer.parseInt(properties.getProperty(PROPERTY_KEY_MAX_READ_BODY_LENGTH, "1048576"));
+    }
+
+    public boolean isRunning() {
+        return isRunning.get();
     }
 
 }
