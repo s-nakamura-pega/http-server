@@ -51,7 +51,6 @@ public class HttpServerController {
     private static final String PROPERTY_KEY_SSL_KEYSTORE_PATH = "server.ssl.keystore.path";
     private static final String PROPERTY_KEY_STOP_WAITING_SECONDS = "server.stop.waiting.seconds";
     private static final String PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION = "server.application.context.definition";
-    private static final String PROPERTY_KEY_MAX_READ_BODY_LENGTH = "server.max.read.body.length";
 
     private final Properties properties = new Properties();
     private final Path propertiesPath;
@@ -89,8 +88,7 @@ public class HttpServerController {
                         HttpServerRequest request = new HttpServerRequestRecord(
                                 HttpServerMethod.valueOf(exchange.getRequestMethod()),
                                 exchange.getRequestURI(),
-                                exchange.getRequestHeaders(), exchange.getRequestBody(),
-                                getMaxReadBodyLength());
+                                exchange.getRequestHeaders(), exchange.getRequestBody());
                         response = context.handle(request);
                     } catch (Exception e) {
                         e.printStackTrace();
@@ -103,10 +101,10 @@ public class HttpServerController {
                         response = new HttpServerResponseRecord(
                                 response.statusCode(),
                                 response.headers(),
-                                "No Content".getBytes());
+                                new byte[0]);
                     }
-                    exchange.sendResponseHeaders(response.statusCode(), response.bodyLength());
                     exchange.getResponseHeaders().putAll(response.headers());
+                    exchange.sendResponseHeaders(response.statusCode(), response.bodyLength());
                     try (OutputStream os = exchange.getResponseBody();) {
                         response.writeBody(os);
                     }
@@ -237,10 +235,6 @@ public class HttpServerController {
 
     public String getApplicationContextsDefinition() {
         return properties.getProperty(PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION);
-    }
-
-    public int getMaxReadBodyLength() {
-        return Integer.parseInt(properties.getProperty(PROPERTY_KEY_MAX_READ_BODY_LENGTH, "1048576"));
     }
 
     public boolean isRunning() {

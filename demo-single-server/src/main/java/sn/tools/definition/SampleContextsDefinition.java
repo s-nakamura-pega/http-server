@@ -1,9 +1,9 @@
-package sn.tools.http.definition;
+package sn.tools.definition;
 
 import java.util.List;
 
+import sn.tools.context.SampleApplicationContext;
 import sn.tools.http.context.ApplicationContext;
-import sn.tools.http.context.SampleApplicationContext;
 
 public class SampleContextsDefinition {
 

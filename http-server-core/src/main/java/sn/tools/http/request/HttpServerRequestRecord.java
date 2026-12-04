@@ -5,6 +5,6 @@ import java.net.URI;
 
 import com.sun.net.httpserver.Headers;
 
-public record HttpServerRequestRecord(HttpServerMethod method, URI uri, Headers headers, InputStream body,
-                int maxReadBodyLength) implements HttpServerRequest {
+public record HttpServerRequestRecord(HttpServerMethod method, URI uri, Headers headers, InputStream body)
+        implements HttpServerRequest {
 }
