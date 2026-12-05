@@ -13,6 +13,6 @@ public interface HttpServerResponse {
 
     void writeBody(OutputStream os) throws IOException;
 
-    int bodyLength();
+    long bodyLength();
 
 }

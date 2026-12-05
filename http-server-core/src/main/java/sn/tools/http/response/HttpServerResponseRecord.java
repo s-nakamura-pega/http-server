@@ -14,7 +14,7 @@ public record HttpServerResponseRecord(int statusCode, Headers headers, byte[] b
         }
 
         @Override
-        public int bodyLength() {
+        public long bodyLength() {
                 return body.length;
         }
 
