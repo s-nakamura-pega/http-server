@@ -31,9 +31,9 @@ import com.sun.net.httpserver.HttpsServer;
 import sn.tools.http.context.ApplicationContext;
 import sn.tools.http.request.HttpServerMethod;
 import sn.tools.http.request.HttpServerRequest;
-import sn.tools.http.request.HttpServerRequestRecord;
+import sn.tools.http.request.SimpleHttpServerRequest;
 import sn.tools.http.response.HttpServerResponse;
-import sn.tools.http.response.HttpServerResponseRecord;
+import sn.tools.http.response.SimpleHttpServerResponse;
 
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.Headers;
@@ -56,6 +56,7 @@ public class HttpServerController {
     private final Path propertiesPath;
 
     private HttpServer server;
+    private final List<ApplicationContext> contextList = new ArrayList<>();
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
 
     public HttpServerController(Path propertiesPath) {
@@ -72,6 +73,21 @@ public class HttpServerController {
     }
 
     public void start() {
+        if (isRunning.get()) {
+            throw new IllegalStateException("Server is already running");
+        }
+        contextList.clear();
+        contextList.addAll(getApplicationContextList());
+        contextList.forEach(context -> {
+            try {
+                context.initialize();
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to initialize application context: " + context.getClass().getName(),
+                        e);
+            }
+            System.out.println("Loaded application context: " + context.getClass().getName() + " with base path: "
+                    + context.basePath());
+        });
         try {
             server = createServer();
             server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
@@ -79,26 +95,26 @@ public class HttpServerController {
                 | CertificateException | IOException e) {
             throw new RuntimeException("Failed to create HTTP server", e);
         }
-        getApplicationContextList().forEach(context -> {
+        contextList.forEach(context -> {
             server.createContext(context.basePath(), new HttpHandler() {
                 @Override
                 public void handle(HttpExchange exchange) throws IOException {
                     HttpServerResponse response;
                     try {
-                        HttpServerRequest request = new HttpServerRequestRecord(
+                        HttpServerRequest request = new SimpleHttpServerRequest(
                                 HttpServerMethod.valueOf(exchange.getRequestMethod()),
                                 exchange.getRequestURI(),
                                 exchange.getRequestHeaders(), exchange.getRequestBody());
                         response = context.handle(request);
                     } catch (Exception e) {
                         e.printStackTrace();
-                        response = new HttpServerResponseRecord(
+                        response = new SimpleHttpServerResponse(
                                 500,
                                 new Headers(),
                                 "Internal Server Error".getBytes());
                     }
                     if (response.bodyLength() < 1) {
-                        response = new HttpServerResponseRecord(
+                        response = new SimpleHttpServerResponse(
                                 response.statusCode(),
                                 response.headers(),
                                 new byte[0]);
@@ -117,10 +133,26 @@ public class HttpServerController {
     }
 
     public void stop() {
+        if (!isRunning.get()) {
+            throw new IllegalStateException("Server is not running");
+        }
         if (server != null) {
-            server.stop(Integer.parseInt(properties.getProperty(PROPERTY_KEY_STOP_WAITING_SECONDS, "3")));
+            server.stop(getStopWaitingSeconds());
+            try {
+                Thread.sleep((getStopWaitingSeconds() + 1) * 1000L);
+            } catch (InterruptedException e) {
+                e.printStackTrace();
+            }
             isRunning.set(false);
             System.out.println("Server stopped");
+            for (ApplicationContext context : contextList) {
+                try {
+                    context.close();
+                    System.out.println("Closed application context: " + context.getClass().getName());
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
         }
     }
 

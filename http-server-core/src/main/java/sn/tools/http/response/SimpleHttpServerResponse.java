@@ -5,7 +5,7 @@ import java.io.OutputStream;
 
 import com.sun.net.httpserver.Headers;
 
-public record HttpServerResponseRecord(int statusCode, Headers headers, byte[] body)
+public record SimpleHttpServerResponse(int statusCode, Headers headers, byte[] body)
                 implements HttpServerResponse {
 
         @Override

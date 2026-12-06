@@ -1,28 +1,29 @@
 package sn.tools.http.context;
 
-import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Optional;
 
+import sn.tools.http.request.BodyCacheRequest;
 import sn.tools.http.request.HttpServerRequest;
+import sn.tools.http.response.FileContentResponse;
 import sn.tools.http.response.HttpServerResponse;
-import sn.tools.http.response.HttpServerResponseRecord;
+import sn.tools.http.response.SimpleHttpServerResponse;
 import com.sun.net.httpserver.Headers;
 
 public interface WebApplicationContext extends ApplicationContext {
 
     @Override
     default HttpServerResponse handle(HttpServerRequest request) throws Exception {
+        HttpServerRequest cachedRequest = new BodyCacheRequest(request.method(), request.uri(), request.headers(),
+                request.bodyBytes(maxRequestBodySize()));
         try {
-            Optional<HttpServerResponse> response = filterHandle(request);
+            Optional<HttpServerResponse> response = filterHandle(cachedRequest);
             if (response.isPresent()) {
                 return response.get();
             }
 
-            response = apiDispatchHandle(request);
+            response = apiDispatchHandle(cachedRequest);
             if (response.isPresent()) {
                 return response.get();
             }
@@ -33,46 +34,16 @@ public interface WebApplicationContext extends ApplicationContext {
                 if (filePath.equals(staticPath.resolve(basePath().substring(1)))) {
                     filePath = filePath.resolve("index.html");
                 }
-                if (filePath.startsWith(staticPath) && Files.isRegularFile(filePath)) {
-                    String contentType = Files.probeContentType(filePath);
-                    if (contentType == null) {
-                        contentType = "application/octet-stream";
-                    }
-                    Headers headers = new Headers();
-                    headers.add("Content-Type", contentType);
-                    long contentLength = Files.size(filePath);
-                    final Path finalFilePath = filePath;
-                    return new HttpServerResponse() {
-
-                        @Override
-                        public int statusCode() {
-                            return 200;
-                        }
-
-                        @Override
-                        public Headers headers() {
-                            return headers;
-                        }
-
-                        @Override
-                        public void writeBody(OutputStream os) throws IOException {
-                            Files.copy(finalFilePath, os);
-                        }
-
-                        @Override
-                        public long bodyLength() {
-                            return contentLength;
-                        }
-
-                    };
+                if (filePath.startsWith(staticPath)) {
+                    return new FileContentResponse(filePath);
                 } else {
-                    return new HttpServerResponseRecord(404, new Headers(), new byte[0]);
+                    return new SimpleHttpServerResponse(404, new Headers(), new byte[0]);
                 }
             } else {
-                return new HttpServerResponseRecord(404, new Headers(), new byte[0]);
+                return new SimpleHttpServerResponse(404, new Headers(), new byte[0]);
             }
         } catch (Exception e) {
-            Optional<HttpServerResponse> response = errorHandle(request);
+            Optional<HttpServerResponse> response = errorHandle(cachedRequest);
             if (response.isPresent()) {
                 return response.get();
             }
@@ -95,5 +66,9 @@ public interface WebApplicationContext extends ApplicationContext {
     default Optional<HttpServerResponse> errorHandle(HttpServerRequest request) {
         return Optional.empty();
     };
+
+    default long maxRequestBodySize() {
+        return HttpServerRequest.DEFAULT_MAX_BODY_SIZE;
+    }
 
 }
