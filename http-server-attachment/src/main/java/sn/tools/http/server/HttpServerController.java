@@ -17,7 +17,9 @@ import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -56,6 +58,7 @@ public class HttpServerController {
     private final Path propertiesPath;
 
     private HttpServer server;
+    private ExecutorService executor;
     private final List<ApplicationContext> contextList = new ArrayList<>();
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
 
@@ -73,87 +76,108 @@ public class HttpServerController {
     }
 
     public void start() {
-        if (isRunning.get()) {
+        if (!isRunning.compareAndSet(false, true)) {
             throw new IllegalStateException("Server is already running");
         }
-        contextList.clear();
-        contextList.addAll(getApplicationContextList());
-        contextList.forEach(context -> {
-            try {
-                context.initialize();
-            } catch (Exception e) {
-                throw new RuntimeException("Failed to initialize application context: " + context.getClass().getName(),
-                        e);
-            }
-            System.out.println("Loaded application context: " + context.getClass().getName() + " with base path: "
-                    + context.basePath());
-        });
         try {
-            server = createServer();
-            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
-        } catch (UnrecoverableKeyException | KeyManagementException | KeyStoreException | NoSuchAlgorithmException
-                | CertificateException | IOException e) {
-            throw new RuntimeException("Failed to create HTTP server", e);
-        }
-        contextList.forEach(context -> {
-            server.createContext(context.basePath(), new HttpHandler() {
-                @Override
-                public void handle(HttpExchange exchange) throws IOException {
-                    HttpServerResponse response;
-                    try {
-                        HttpServerRequest request = new SimpleHttpServerRequest(
-                                HttpServerMethod.valueOf(exchange.getRequestMethod()),
-                                exchange.getRequestURI(),
-                                exchange.getRequestHeaders(), exchange.getRequestBody());
-                        response = context.handle(request);
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                        response = new SimpleHttpServerResponse(
-                                500,
-                                new Headers(),
-                                "Internal Server Error".getBytes());
-                    }
-                    if (response.bodyLength() < 1) {
-                        response = new SimpleHttpServerResponse(
-                                response.statusCode(),
-                                response.headers(),
-                                new byte[0]);
-                    }
-                    exchange.getResponseHeaders().putAll(response.headers());
-                    exchange.sendResponseHeaders(response.statusCode(), response.bodyLength());
-                    try (OutputStream os = exchange.getResponseBody();) {
-                        response.writeBody(os);
-                    }
+            contextList.clear();
+            contextList.addAll(getApplicationContextList());
+            contextList.forEach(context -> {
+                try {
+                    context.initialize();
+                } catch (Exception e) {
+                    throw new RuntimeException(
+                            "Failed to initialize application context: " + context.getClass().getName(),
+                            e);
                 }
+                System.out.println("Loaded application context: " + context.getClass().getName() + " with base path: "
+                        + context.basePath());
             });
-        });
-        server.start();
-        isRunning.set(true);
-        System.out.println("Server started on " + server.getAddress());
-    }
-
-    public void stop() {
-        if (!isRunning.get()) {
-            throw new IllegalStateException("Server is not running");
-        }
-        if (server != null) {
-            server.stop(getStopWaitingSeconds());
             try {
-                Thread.sleep((getStopWaitingSeconds() + 1) * 1000L);
-            } catch (InterruptedException e) {
-                e.printStackTrace();
+                server = createServer();
+                executor = Executors.newVirtualThreadPerTaskExecutor();
+                server.setExecutor(executor);
+            } catch (UnrecoverableKeyException | KeyManagementException | KeyStoreException | NoSuchAlgorithmException
+                    | CertificateException | IOException e) {
+                throw new RuntimeException("Failed to create HTTP server", e);
             }
-            isRunning.set(false);
-            System.out.println("Server stopped");
+            contextList.forEach(context -> {
+                server.createContext(context.basePath(), new HttpHandler() {
+                    @Override
+                    public void handle(HttpExchange exchange) throws IOException {
+                        HttpServerResponse response;
+                        try {
+                            HttpServerRequest request = new SimpleHttpServerRequest(
+                                    HttpServerMethod.valueOf(exchange.getRequestMethod()),
+                                    exchange.getRequestURI(),
+                                    exchange.getRequestHeaders(), exchange.getRequestBody());
+                            response = context.handle(request);
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                            response = new SimpleHttpServerResponse(
+                                    500,
+                                    new Headers(),
+                                    "Internal Server Error".getBytes());
+                        }
+                        if (response.bodyLength() < 1) {
+                            response = new SimpleHttpServerResponse(
+                                    response.statusCode(),
+                                    response.headers(),
+                                    new byte[0]);
+                        }
+                        exchange.getResponseHeaders().putAll(response.headers());
+                        exchange.sendResponseHeaders(response.statusCode(), response.bodyLength());
+                        try (OutputStream os = exchange.getResponseBody();) {
+                            response.writeBody(os);
+                        }
+                    }
+                });
+            });
+            server.start();
+            System.out.println("Server started on " + server.getAddress());
+        } catch (Exception e) {
             for (ApplicationContext context : contextList) {
                 try {
                     context.close();
-                    System.out.println("Closed application context: " + context.getClass().getName());
-                } catch (Exception e) {
-                    e.printStackTrace();
+                } catch (Exception ignore) {
+                }
+            }
+            isRunning.set(false);
+            throw e;
+        }
+    }
+
+    public void stop() {
+        if (!isRunning.compareAndSet(true, false)) {
+            return;
+        }
+        if (server != null) {
+            server.stop(getStopWaitingSeconds());
+            if (executor != null) {
+                executor.shutdown();
+                try {
+                    boolean terminated = executor.awaitTermination(getStopWaitingSeconds() + 1, TimeUnit.SECONDS);
+                    if (!terminated) {
+                        System.err.println("Executor did not terminate in time");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }
+        System.out.println("Server stopped");
+        for (ApplicationContext context : contextList) {
+            try {
+                context.close();
+                System.out.println("Closed application context: " + context.getClass().getName());
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+        server = null;
+        executor = null;
+        contextList.clear();
+
     }
 
     private List<ApplicationContext> getApplicationContextList() {
