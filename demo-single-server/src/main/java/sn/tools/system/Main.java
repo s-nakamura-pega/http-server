@@ -18,6 +18,7 @@ public class Main {
             propertiesPath = Paths.get("configs", "properties", "server.properties");
         }
         HttpServerController controller = new HttpServerController(propertiesPath);
+        Runtime.getRuntime().addShutdownHook(new Thread(controller::stop));
         controller.start();
     }
 
