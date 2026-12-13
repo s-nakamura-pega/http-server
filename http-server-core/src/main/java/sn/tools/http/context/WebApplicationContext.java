@@ -1,7 +1,6 @@
 package sn.tools.http.context;
 
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Optional;
 
 import sn.tools.http.request.BodyCacheRequest;
@@ -30,8 +29,8 @@ public interface WebApplicationContext extends ApplicationContext {
 
             Path staticPath = staticContentPath();
             if (staticPath != null) {
-                Path filePath = staticPath.resolve(request.uri().getPath().substring(1)).normalize();
-                if (filePath.equals(staticPath.resolve(basePath().substring(1)))) {
+                Path filePath = staticPath.resolve(request.uri().getPath().replaceFirst(basePath(), "")).normalize();
+                if (filePath.equals(staticPath)) {
                     filePath = filePath.resolve("index.html");
                 }
                 if (filePath.startsWith(staticPath)) {
@@ -60,7 +59,7 @@ public interface WebApplicationContext extends ApplicationContext {
     };
 
     default Path staticContentPath() {
-        return Paths.get("webapps", "static");
+        return getApplicationResourcesPath().resolve(basePath().substring(1)).resolve("static");
     };
 
     default Optional<HttpServerResponse> errorHandle(HttpServerRequest request) {
@@ -70,5 +69,7 @@ public interface WebApplicationContext extends ApplicationContext {
     default long maxRequestBodySize() {
         return HttpServerRequest.DEFAULT_MAX_BODY_SIZE;
     }
+
+    Path getApplicationResourcesPath();
 
 }

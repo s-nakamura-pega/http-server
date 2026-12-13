@@ -5,6 +5,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -21,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -43,6 +46,7 @@ import com.sun.net.httpserver.HttpExchange;
 
 public class HttpServerController {
 
+    private static final String PROPERTY_KEY_NAME = "server.name";
     private static final String PROPERTY_KEY_PORT = "server.port";
     private static final String PROPERTY_KEY_HOSTNAME = "server.hostname";
     private static final String PROPERTY_KEY_SSL_ENABLED = "server.ssl.enabled";
@@ -52,7 +56,8 @@ public class HttpServerController {
     private static final String PROPERTY_KEY_SSL_PROTOCOL = "server.ssl.protocol";
     private static final String PROPERTY_KEY_SSL_KEYSTORE_PATH = "server.ssl.keystore.path";
     private static final String PROPERTY_KEY_STOP_WAITING_SECONDS = "server.stop.waiting.seconds";
-    private static final String PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION = "server.application.context.definition";
+    private static final String PROPERTY_KEY_MODULES_PATH = "server.modules.path";
+    private static final String PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION = "server.application.contexts.definition";
 
     private final Properties properties = new Properties();
     private final Path propertiesPath;
@@ -181,7 +186,7 @@ public class HttpServerController {
     }
 
     private List<ApplicationContext> getApplicationContextList() {
-        String contextsDefinition = properties.getProperty(PROPERTY_KEY_APPLICATION_CONTEXTS_DEFINITION);
+        String contextsDefinition = getApplicationContextsDefinition();
         if (contextsDefinition == null || contextsDefinition.isEmpty()) {
             throw new IllegalArgumentException("Application contexts definition is not specified in properties");
         }
@@ -191,13 +196,14 @@ public class HttpServerController {
         }
         List<ApplicationContext> contextList = new ArrayList<>();
         try {
-            Class<?> contextClass = Class.forName(definitionItems[0], true,
-                    HttpServerController.class.getClassLoader());
+            ClassLoader classLoader = getClassLoader();
+            Class<?> contextClass = Class.forName(definitionItems[0], true, classLoader);
             Method getContextsMethod = contextClass.getMethod(definitionItems[1]);
             Object result = getContextsMethod.invoke(null);
             if (result instanceof List<?> resultList) {
                 for (Object obj : resultList) {
                     if (obj instanceof ApplicationContext ac) {
+                        ac.setServerResourcesPath(getServerResourcesPath().resolve("webapps"));
                         contextList.add(ac);
                     } else {
                         throw new IllegalArgumentException("Invalid application context object: " + obj);
@@ -211,6 +217,32 @@ public class HttpServerController {
             throw new RuntimeException("Failed to load application contexts from definition: " + contextsDefinition, e);
         }
         return contextList;
+    }
+
+    private ClassLoader getClassLoader() {
+        String modulesPath = getModulesPath();
+        if (modulesPath == null || modulesPath.isEmpty()) {
+            return HttpServerController.class.getClassLoader();
+        }
+        try {
+            Path modulesDir = getServerResourcesPath().resolve(modulesPath).normalize();
+            if (!Files.exists(modulesDir) || !Files.isDirectory(modulesDir)) {
+                throw new IllegalArgumentException("Modules path does not exist or is not a directory: " + modulesDir);
+            }
+            List<URL> urls = new ArrayList<>();
+            try (Stream<Path> stream = Files.list(modulesDir)) {
+                stream.filter(path -> path.toString().endsWith(".jar")).forEach(path -> {
+                    try {
+                        urls.add(path.toUri().toURL());
+                    } catch (Exception e) {
+                        throw new RuntimeException("Failed to convert module path to URL: " + path, e);
+                    }
+                });
+            }
+            return new URLClassLoader(urls.toArray(new URL[0]), HttpServerController.class.getClassLoader());
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to create class loader for modules path: " + modulesPath, e);
+        }
     }
 
     private HttpServer createServer()
@@ -253,6 +285,14 @@ public class HttpServerController {
         return propertiesPath;
     }
 
+    public String getServerName() {
+        return properties.getProperty(PROPERTY_KEY_NAME);
+    }
+
+    public Path getServerResourcesPath() {
+        return Paths.get("servers", getServerName());
+    }
+
     public int getPort() {
         return Integer.parseInt(properties.getProperty(PROPERTY_KEY_PORT, "8080"));
     }
@@ -287,6 +327,10 @@ public class HttpServerController {
 
     public int getStopWaitingSeconds() {
         return Integer.parseInt(properties.getProperty(PROPERTY_KEY_STOP_WAITING_SECONDS, "3"));
+    }
+
+    public String getModulesPath() {
+        return properties.getProperty(PROPERTY_KEY_MODULES_PATH);
     }
 
     public String getApplicationContextsDefinition() {
